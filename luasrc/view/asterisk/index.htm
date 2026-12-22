@@ -1,0 +1,51 @@
+<%+header%>
+<link rel="stylesheet" href="/luci-static/resources/asterisk/asterisk.css?v=107">
+
+<div class="ast-app" id="ast-app"
+	data-api="<%=luci.dispatcher.build_url('admin/services/asterisk/api')%>"
+	data-settings="<%=luci.dispatcher.build_url('admin/services/asterisk/settings')%>">
+
+	<div class="ast-head">
+		<div>
+			<h1 class="ast-title">Asterisk PBX</h1>
+			<div class="ast-subtitle" id="ast-subtitle">OpenWrt 电话交换系统管理</div>
+		</div>
+		<div class="ast-head-actions">
+			<span class="ast-conn" id="ast-conn">连接中…</span>
+			<button type="button" class="ast-btn" id="ast-preview-btn">配置预览</button>
+			<button type="button" class="ast-btn" id="ast-fixami-btn">修复 AMI</button>
+			<button type="button" class="ast-btn ast-btn-primary" id="ast-reload-btn">重载 Asterisk</button>
+		</div>
+	</div>
+
+	<div class="ast-alert" id="ast-alert" hidden></div>
+
+	<nav class="ast-tabs" id="ast-tabs">
+		<button type="button" class="ast-tab" data-tab="status">状态与通话</button>
+		<button type="button" class="ast-tab" data-tab="extensions">分机管理</button>
+		<button type="button" class="ast-tab" data-tab="routes">中继与拨号计划</button>
+		<button type="button" class="ast-tab" data-tab="cdr">通话记录与统计</button>
+		<a class="ast-tab ast-tab-link" id="ast-settings-link" href="#">系统设置</a>
+	</nav>
+
+	<div id="ast-content" class="ast-content">
+		<div class="ast-loading">正在加载 Asterisk 数据…</div>
+	</div>
+</div>
+
+<div class="ast-modal" id="ast-modal" hidden>
+	<div class="ast-modal-backdrop" data-close="1"></div>
+	<div class="ast-modal-box">
+		<div class="ast-modal-head">
+			<h2 id="ast-modal-title"></h2>
+			<button type="button" class="ast-modal-close" data-close="1">&times;</button>
+		</div>
+		<div class="ast-modal-body" id="ast-modal-body"></div>
+		<div class="ast-modal-foot" id="ast-modal-foot"></div>
+	</div>
+</div>
+
+<div class="ast-toast" id="ast-toast" hidden></div>
+
+<script src="/luci-static/resources/asterisk/asterisk.js?v=107"></script>
+<%+footer%>

@@ -1,0 +1,14 @@
+#!/bin/sh
+# One-time setup for luci-app-asterisk
+
+# Generate a random AMI password if none has been configured yet
+secret="$(uci -q get asterisk_ui.general.ami_secret)"
+if [ -z "$secret" ]; then
+	secret="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-24)"
+	[ -n "$secret" ] && uci set asterisk_ui.general.ami_secret="$secret" && uci commit asterisk_ui
+fi
+
+# Enable AMI locally and create the [luci] manager account in manager.conf
+/usr/bin/lua -e 'require("asterisk.config").setup_manager_conf()' >/dev/null 2>&1 || true
+
+exit 0
