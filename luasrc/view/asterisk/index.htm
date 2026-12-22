@@ -1,5 +1,5 @@
 <%+header%>
-<link rel="stylesheet" href="/luci-static/resources/asterisk/asterisk.css?v=107">
+<link rel="stylesheet" href="/luci-static/resources/asterisk/asterisk.css?v=112">
 
 <div class="ast-app" id="ast-app"
 	data-api="<%=luci.dispatcher.build_url('admin/services/asterisk/api')%>"
@@ -25,6 +25,7 @@
 		<button type="button" class="ast-tab" data-tab="extensions">分机管理</button>
 		<button type="button" class="ast-tab" data-tab="routes">中继与拨号计划</button>
 		<button type="button" class="ast-tab" data-tab="cdr">通话记录与统计</button>
+		<button type="button" class="ast-tab" data-tab="ims">运营商 / IMS</button>
 		<a class="ast-tab ast-tab-link" id="ast-settings-link" href="#">系统设置</a>
 	</nav>
 
@@ -47,5 +48,5 @@
 
 <div class="ast-toast" id="ast-toast" hidden></div>
 
-<script src="/luci-static/resources/asterisk/asterisk.js?v=107"></script>
+<script src="/luci-static/resources/asterisk/asterisk.js?v=112"></script>
 <%+footer%>

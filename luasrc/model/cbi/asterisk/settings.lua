@@ -1,7 +1,8 @@
 local cfg = require("asterisk.config")
 
 local m = Map("asterisk_ui", "Asterisk PBX Settings",
-	"Connection settings for the Asterisk Manager Interface and generated configuration files.")
+	"AMI connection and generated configuration settings. Use the IMS / Carrier tab for sip.conf [general] and IMS trunk parameters; " ..
+	"install asterisk-chan-sip before selecting the chan_sip stack.")
 
 local s = m:section(NamedSection, "general", "general", "General")
 

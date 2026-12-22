@@ -193,6 +193,17 @@ table.ast-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .ast-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .ast-form-grid .ast-full { grid-column: 1 / -1; }
 .ast-form-grid .ast-field label .ast-req { color: var(--ast-danger); }
+.ast-section-title {
+	grid-column: 1 / -1; margin: 10px 0 2px; padding: 6px 10px;
+	font-size: 13px; font-weight: 650; color: var(--ast-primary);
+	background: var(--ast-bg-soft); border-left: 3px solid var(--ast-primary);
+	border-radius: 0 4px 4px 0;
+}
+.ast-actions { display: flex; gap: 8px; margin-top: 16px; flex-wrap: wrap; }
+.ast-form-grid textarea.ast-input {
+	resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+	font-size: 12px; line-height: 1.5;
+}
 .ast-code {
 	margin: 0; padding: 12px; border-radius: 6px; background: #0f172a; color: #e2e8f0;
 	font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;

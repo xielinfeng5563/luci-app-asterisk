@@ -18,12 +18,34 @@ local FIELDS = {
 	trunk = {
 		"enabled", "name", "host", "port", "username", "secret",
 		"from_user", "from_domain", "codecs", "register", "expiration",
-		"qualify", "context", "protocol"
+		"qualify", "context", "protocol", "register_host", "auth_user",
+		"insecure", "dtmf_mode", "trustrpid", "sendrpid", "canreinvite",
+		"yvhu", "extra_options"
 	},
 	route = {
 		"enabled", "name", "direction", "pattern", "trunk", "target",
 		"priority", "description", "prefix", "strip"
+	},
+	ims = {
+		"enabled", "context", "bindport", "bindaddr", "udpbindaddr",
+		"transport", "allowguest", "nat", "minexpiry", "maxexpiry",
+		"registertimeout", "usereqphone", "useragent", "realm",
+		"srvlookup", "dtmfmode", "tcpenable", "tcpbindaddr",
+		"allowoverlap", "localnet", "register_line", "auth_section",
+		"general_extra"
 	}
+}
+
+local IMS_DEFAULTS = {
+	enabled = "0", context = "default", bindport = "5060",
+	bindaddr = "0.0.0.0", udpbindaddr = "0.0.0.0", transport = "udp",
+	allowguest = "yes", nat = "no", minexpiry = "1800", maxexpiry = "3600",
+	registertimeout = "30", usereqphone = "yes",
+	useragent = "HUAWEI-EchoLife HS8145V5", realm = "gd.ctcims.cn",
+	srvlookup = "yes", dtmfmode = "rfc2833", tcpenable = "no",
+	tcpbindaddr = "0.0.0.0", allowoverlap = "dtmf",
+	localnet = "192.168.1.0/255.255.255.0",
+	register_line = "", auth_section = "", general_extra = ""
 }
 
 function M.get_general()
@@ -43,6 +65,15 @@ function M.get_general()
 		dial_timeout = tonumber(g.dial_timeout) or 30,
 		auto_reload = g.auto_reload ~= "0"
 	}
+end
+
+function M.get_ims()
+	local raw = uci:get_all(CONFIG, "ims") or {}
+	local out = {}
+	for k, v in pairs(IMS_DEFAULTS) do
+		out[k] = raw[k] ~= nil and tostring(raw[k]) or v
+	end
+	return out
 end
 
 function M.list(kind)
@@ -79,6 +110,15 @@ function M.validate(kind, data)
 		end
 		if data.port and not tostring(data.port):match("^[0-9]+$") then
 			return nil, "invalid trunk port"
+		end
+		if data.expiration and not tostring(data.expiration):match("^[0-9]+$") then
+			return nil, "invalid registration expiration"
+		end
+	elseif kind == "ims" then
+		for _, k in ipairs({ "bindport", "minexpiry", "maxexpiry", "registertimeout" }) do
+			if data[k] and data[k] ~= "" and not tostring(data[k]):match("^[0-9]+$") then
+				return nil, "invalid numeric value for " .. k
+			end
 		end
 	elseif kind == "route" then
 		local pat = tostring(data.pattern or "")
@@ -121,6 +161,23 @@ function M.save(kind, data)
 	end
 	uci:commit(CONFIG)
 	return id
+end
+
+function M.save_ims(data)
+	local ok, err = M.validate("ims", data)
+	if not ok then
+		return nil, err
+	end
+	if not uci:get(CONFIG, "ims") then
+		uci:section(CONFIG, "ims", "ims", {})
+	end
+	for _, field in ipairs(FIELDS.ims) do
+		if data[field] ~= nil then
+			uci:set(CONFIG, "ims", field, tostring(data[field]))
+		end
+	end
+	uci:commit(CONFIG)
+	return true
 end
 
 function M.delete(kind, id)
@@ -166,15 +223,86 @@ local function trunk_dial(tr, gen, number)
 	return "PJSIP/" .. number .. "@" .. name
 end
 
-function M.build_pjsip_conf(gen, extensions, trunks)
+local function cv(v)
+	return util.conf_value(tostring(v or ""))
+end
+
+-- Convert dotted subnet mask (192.168.1.0/255.255.255.0) to CIDR (/24)
+local function local_net_cidr(v)
+	local addr, mask = tostring(v or ""):match("^([0-9.]+)/([0-9.]+)$")
+	if not addr then return tostring(v or "") end
+	local bits = 0
+	for octet in mask:gmatch("%d+") do
+		local n = tonumber(octet) or 0
+		while n > 0 do
+			bits = bits + (n % 2)
+			n = math.floor(n / 2)
+		end
+	end
+	return addr .. "/" .. tostring(bits)
+end
+
+-- chan_sip dtmfmode -> PJSIP dtmf_mode
+local function pjsip_dtmf(v)
+	v = tostring(v or ""):lower()
+	if v == "rfc2833" or v == "rfc4733" then return "rfc4733" end
+	if v == "inband" or v == "info" or v == "auto" then return v end
+	return "rfc4733"
+end
+
+local function ims_on(ims)
+	return ims and ims.enabled ~= "0"
+end
+
+-- Parse chan_sip register line:
+--   [register =>] user[:secret[:auth_user]]@host[:port]
+-- Supports IMS style: +86xxx@realm:secret:+86xxx@realm@outbound:5060
+local function parse_register_line(line)
+	local s = tostring(line or ""):gsub("^%s*register%s*=>?%s*", ""):gsub("%s+", "")
+	local userpart, hostpart = s:match("^(.*)@([^@]+)$")
+	if not userpart or not hostpart then return nil end
+	local host, port = hostpart:match("^(.+):([0-9]+)$")
+	if not host then host, port = hostpart, "5060" end
+	local user, secret, auth_user = userpart:match("^([^:]+):([^:]*):(.+)$")
+	if not user then
+		user, secret = userpart:match("^([^:]+):(.+)$")
+		if not user then user, secret = userpart, "" end
+	end
+	return { user = user, secret = secret, auth_user = auth_user or user, host = host, port = port }
+end
+
+function M.build_pjsip_conf(gen, extensions, trunks, ims)
+	ims = ims or M.get_ims()
 	local out = {}
 	local function add(s) out[#out + 1] = s end
+	local active = ims_on(ims)
+	local bind_addr = (active and ims.udpbindaddr ~= "") and ims.udpbindaddr or "0.0.0.0"
+	local bind_port = (active and ims.bindport ~= "") and ims.bindport or "5060"
+	local net = (active and ims.localnet ~= "") and local_net_cidr(ims.localnet) or nil
+	local overlap = active and ims.allowoverlap ~= "" and ims.allowoverlap ~= "no"
+
 	add("; Generated by luci-app-asterisk - edits inside this block will be overwritten")
+	if active then
+		add("")
+		add("[global]")
+		if ims.realm ~= "" then add("default_realm = " .. cv(ims.realm)) end
+		if ims.useragent ~= "" then add("user_agent = " .. cv(ims.useragent)) end
+		if ims.registertimeout ~= "" then add("keep_alive_interval = " .. cv(ims.registertimeout)) end
+	end
 	add("")
 	add("[luci-transport-udp]")
 	add("type = transport")
-	add("protocol = udp")
-	add("bind = 0.0.0.0:5060")
+	add("protocol = " .. ((active and ims.transport == "tcp") and "tcp" or "udp"))
+	add("bind = " .. cv(bind_addr) .. ":" .. cv(bind_port))
+	if net then add("local_net = " .. cv(net)) end
+	if active and ims.tcpenable == "yes" then
+		add("")
+		add("[luci-transport-tcp]")
+		add("type = transport")
+		add("protocol = tcp")
+		add("bind = " .. cv(ims.tcpbindaddr ~= "" and ims.tcpbindaddr or "0.0.0.0") .. ":" .. cv(bind_port))
+		if net then add("local_net = " .. cv(net)) end
+	end
 	for _, ext in ipairs(extensions) do
 		if util.bool(ext.enabled) and ext.number then
 			local num = util.conf_section(ext.number)
@@ -197,7 +325,9 @@ function M.build_pjsip_conf(gen, extensions, trunks)
 			add("rewrite_contact = yes")
 			add("timers_min_se = 90")
 			add("timers_sess_expires = 1800")
-			add("dtmf_mode = " .. util.conf_value(ext.dtmf_mode or "rfc4733"))
+			add("dtmf_mode = " .. pjsip_dtmf((ext.dtmf_mode and ext.dtmf_mode ~= "")
+				and ext.dtmf_mode or (active and ims.dtmfmode or "rfc2833")))
+			if overlap then add("allow_overlap = yes") end
 			if ext.display_name and ext.display_name ~= "" then
 				add("callerid = " .. util.conf_value(ext.display_name) .. " <" .. num .. ">")
 			end
@@ -224,6 +354,14 @@ function M.build_pjsip_conf(gen, extensions, trunks)
 			local secret = util.conf_value(tr.secret or "")
 			local auth = "auth_" .. name
 			local aor = "aor_" .. name
+			local parsed = (active and ims.register_line ~= "" and util.bool(tr.register))
+				and parse_register_line(ims.register_line) or nil
+			if parsed then
+				user = parsed.user
+				secret = parsed.secret
+				host = parsed.host
+				port = tonumber(parsed.port) or port
+			end
 			local has_auth = (user ~= "" and secret ~= "")
 			add("")
 			add("[" .. name .. "]")
@@ -244,6 +382,13 @@ function M.build_pjsip_conf(gen, extensions, trunks)
 				add("outbound_auth = " .. auth)
 			end
 			add("aors = " .. aor)
+			add("direct_media = " .. (tr.canreinvite == "yes" and "yes" or "no"))
+			add("dtmf_mode = " .. pjsip_dtmf((tr.dtmf_mode and tr.dtmf_mode ~= "")
+				and tr.dtmf_mode or (active and ims.dtmfmode or "rfc2833")))
+			if overlap then add("allow_overlap = yes") end
+			if tr.sendrpid and tr.sendrpid ~= "" then
+				add("send_rpid = " .. (tr.sendrpid == "yes" and "yes" or "no"))
+			end
 			if util.bool(tr.qualify) then
 				add("qualify_frequency = 60")
 			end
@@ -259,6 +404,9 @@ function M.build_pjsip_conf(gen, extensions, trunks)
 			add("[" .. aor .. "]")
 			add("type = aor")
 			add("max_contacts = 1")
+			if active and ims.minexpiry ~= "" and tonumber(ims.minexpiry) then
+				add("default_expiration = " .. cv(ims.minexpiry))
+			end
 			if util.bool(tr.register) then
 				add("remove_existing = yes")
 			elseif host ~= "" then
@@ -276,49 +424,107 @@ function M.build_pjsip_conf(gen, extensions, trunks)
 				add("match = " .. host)
 			end
 			if util.bool(tr.register) and host ~= "" then
+				local reg_host = (tr.register_host and tr.register_host ~= "")
+					and util.conf_value(tr.register_host):gsub("^sip:", "") or host
+				local domain = (tr.from_domain and tr.from_domain ~= "") and tr.from_domain
+					or ((active and ims.realm ~= "") and ims.realm or reg_host)
+				local client_user = (tr.auth_user and tr.auth_user ~= "") and tr.auth_user or user
+				local server_uri = "sip:" .. cv(reg_host)
+				if port ~= 5060 and not server_uri:match(":[0-9]+$") then
+					server_uri = server_uri .. ":" .. tostring(port)
+				end
+				local client_uri = "sip:" .. cv(client_user) ..
+					(client_user:find("@", 1, true) and "" or ("@" .. cv(domain)))
+				if active and ims.usereqphone == "yes" and client_user:match("^%+?[0-9]") then
+					client_uri = client_uri .. ";user=phone"
+				end
 				add("")
 				add("[reg_" .. name .. "]")
 				add("type = registration")
 				if has_auth then
 					add("outbound_auth = " .. auth)
 				end
-				add("server_uri = sip:" .. host)
-				add("client_uri = sip:" .. (user ~= "" and (user .. "@") or "") .. host)
-				add("retry_interval = 60")
-				add("expiration = " .. tostring(tonumber(tr.expiration) or 3600))
+				add("server_uri = " .. server_uri)
+				add("client_uri = " .. client_uri)
+				add("expiration = " .. tostring(tonumber(tr.expiration)
+					or (active and tonumber(ims.minexpiry)) or 3600))
+				add("fatal_retry_interval = " .. tostring((active and tonumber(ims.registertimeout)) or 30))
 			end
 		end
 	end
 	return table.concat(out, "\n") .. "\n"
 end
 
-function M.build_sip_conf(gen, extensions, trunks)
+function M.build_sip_conf(gen, extensions, trunks, ims)
+	ims = ims or M.get_ims()
 	local out = {}
 	local function add(s) out[#out + 1] = s end
+	local active = ims_on(ims)
+	local nat = (active and ims.nat ~= "") and ims.nat or "force_rport,comedia"
+
 	add("; Generated by luci-app-asterisk - edits inside this block will be overwritten")
 	add("")
 	add("[general]")
-	add("context = " .. util.conf_value(gen.context_internal))
-	add("bindport = 5060")
-	add("udpbindaddr = 0.0.0.0")
-	add("nat = force_rport,comedia")
-	add("allowguest = no")
-	add("srvlookup = yes")
-	for _, tr in ipairs(trunks) do
-		if util.bool(tr.enabled) and util.bool(tr.register) then
-			local host = util.conf_value(tr.host or ""):gsub("^sip:", "")
-			local user = util.conf_value(tr.username or "")
-			local secret = util.conf_value(tr.secret or "")
-			local port = tonumber(tr.port) or 5060
-			if host ~= "" and user ~= "" then
-				local reg = "register => " .. user
-				if secret ~= "" then reg = reg .. ":" .. secret end
-				reg = reg .. "@" .. host
-				if port ~= 5060 then reg = reg .. ":" .. tostring(port) end
-				add(reg)
+	if active then
+		local gkeys = {
+			"context", "bindport", "bindaddr", "allowguest", "nat",
+			"minexpiry", "maxexpiry", "registertimeout", "usereqphone",
+			"useragent", "realm", "srvlookup", "udpbindaddr", "transport",
+			"dtmfmode", "tcpenable", "tcpbindaddr", "allowoverlap", "localnet"
+		}
+		for _, k in ipairs(gkeys) do
+			if ims[k] ~= nil and ims[k] ~= "" then
+				add(k .. " = " .. cv(ims[k]))
+			end
+		end
+		if ims.general_extra and ims.general_extra ~= "" then
+			for line in tostring(ims.general_extra):gmatch("([^\n]+)") do
+				add(line)
+			end
+		end
+	else
+		add("context = " .. util.conf_value(gen.context_internal))
+		add("bindport = 5060")
+		add("udpbindaddr = 0.0.0.0")
+		add("nat = force_rport,comedia")
+		add("allowguest = no")
+		add("srvlookup = yes")
+	end
+
+	if active and ims.register_line and ims.register_line ~= "" then
+		add("register => " .. tostring(ims.register_line):gsub("^%s*register%s*=>?%s*", ""))
+	else
+		for _, tr in ipairs(trunks) do
+			if util.bool(tr.enabled) and util.bool(tr.register) then
+				local host = (tr.register_host and tr.register_host ~= "")
+					and cv(tr.register_host):gsub("^sip:", "")
+					or cv(tr.host or ""):gsub("^sip:", "")
+				local user = cv(tr.username or "")
+				local secret = cv(tr.secret or "")
+				local auth_user = cv(tr.auth_user or "")
+				local port = tonumber(tr.port) or 5060
+				if host ~= "" and user ~= "" then
+					local reg = "register => " .. user
+					if secret ~= "" then reg = reg .. ":" .. secret end
+					if auth_user ~= "" and auth_user ~= user then reg = reg .. ":" .. auth_user end
+					reg = reg .. "@" .. host
+					if port ~= 5060 then reg = reg .. ":" .. tostring(port) end
+					add(reg)
+				end
 			end
 		end
 	end
+
+	if active then
+		add("")
+		add("[authentication]")
+		if ims.auth_section and ims.auth_section ~= "" then
+			for line in tostring(ims.auth_section):gmatch("([^\n]+)") do
+				add(line)
+			end
+		end
+	end
+
 	for _, ext in ipairs(extensions) do
 		if util.bool(ext.enabled) and ext.number then
 			local num = util.conf_section(ext.number)
@@ -331,8 +537,9 @@ function M.build_sip_conf(gen, extensions, trunks)
 			add("disallow = all")
 			add("allow = " .. util.codecs(ext.codecs))
 			add("allow = h264,h263")
-			add("dtmfmode = " .. util.conf_value(ext.dtmf_mode or "rfc4733"))
-			add("nat = force_rport,comedia")
+			add("dtmfmode = " .. util.conf_value((ext.dtmf_mode and ext.dtmf_mode ~= "")
+				and ext.dtmf_mode or (active and ims.dtmfmode or "rfc4733")))
+			add("nat = " .. nat)
 			add("qualify = yes")
 			if ext.display_name and ext.display_name ~= "" then
 				add("callerid = " .. util.conf_value(ext.display_name) .. " <" .. num .. ">")
@@ -358,8 +565,22 @@ function M.build_sip_conf(gen, extensions, trunks)
 			add("disallow = all")
 			add("allow = " .. util.codecs(tr.codecs))
 			add("allow = h264,h263")
-			add("insecure = invite")
-			add("nat = force_rport,comedia")
+			add("insecure = " .. ((tr.insecure and tr.insecure ~= "") and cv(tr.insecure) or "invite"))
+			add("nat = " .. nat)
+			add("dtmfmode = " .. ((tr.dtmf_mode and tr.dtmf_mode ~= "") and cv(tr.dtmf_mode)
+				or (active and ims.dtmfmode and cv(ims.dtmfmode) or "rfc2833")))
+			if tr.canreinvite and tr.canreinvite ~= "" then
+				add("canreinvite = " .. cv(tr.canreinvite))
+			end
+			if tr.trustrpid and tr.trustrpid ~= "" then
+				add("trustrpid = " .. cv(tr.trustrpid))
+			end
+			if tr.sendrpid and tr.sendrpid ~= "" then
+				add("sendrpid = " .. cv(tr.sendrpid))
+			end
+			if tr.yvhu and tr.yvhu ~= "" then
+				add("yvhu = " .. cv(tr.yvhu))
+			end
 			if util.bool(tr.qualify) then
 				add("qualify = yes")
 			end
@@ -368,6 +589,11 @@ function M.build_sip_conf(gen, extensions, trunks)
 			end
 			if tr.from_domain and tr.from_domain ~= "" then
 				add("fromdomain = " .. util.conf_value(tr.from_domain))
+			end
+			if tr.extra_options and tr.extra_options ~= "" then
+				for line in tostring(tr.extra_options):gmatch("([^\n]+)") do
+					add(line)
+				end
 			end
 		end
 	end
@@ -489,6 +715,7 @@ end
 -- Generate all managed Asterisk config files and optionally reload
 function M.apply()
 	local gen = M.get_general()
+	local ims = M.get_ims()
 	local extensions = M.list("extension")
 	local trunks = M.list("trunk")
 	local routes = M.list("route")
@@ -498,9 +725,9 @@ function M.apply()
 		{ dir .. "/extensions.conf", M.build_extensions_conf(gen, extensions, trunks, routes) }
 	}
 	if gen.sip_stack == "chan_sip" then
-		targets[#targets + 1] = { dir .. "/sip.conf", M.build_sip_conf(gen, extensions, trunks) }
+		targets[#targets + 1] = { dir .. "/sip.conf", M.build_sip_conf(gen, extensions, trunks, ims) }
 	else
-		targets[#targets + 1] = { dir .. "/pjsip.conf", M.build_pjsip_conf(gen, extensions, trunks) }
+		targets[#targets + 1] = { dir .. "/pjsip.conf", M.build_pjsip_conf(gen, extensions, trunks, ims) }
 	end
 	for _, t in ipairs(targets) do
 		local ok, err = write_managed(t[1], t[2])

@@ -187,6 +187,11 @@
 							(String(v) === String(val) ? " selected" : "") + ">" + esc(lbl) + "</option>";
 					});
 					html += "</select>";
+				} else if (f.type === "textarea") {
+					html += '<textarea class="ast-input" rows="' + (f.rows || 3) +
+						'" name="' + esc(f.name) + '" id="f-' + esc(f.name) + '"' +
+						(f.placeholder ? ' placeholder="' + esc(f.placeholder) + '"' : "") +
+						">" + esc(v) + "</textarea>";
 				} else {
 					html += '<input class="ast-input" type="' + (f.type || "text") +
 						'" name="' + esc(f.name) + '" id="f-' + esc(f.name) + '" value="' + esc(v) + '"' +
@@ -216,6 +221,7 @@
 						} else {
 							data[f.name] = el.value;
 							if (f.required && !el.value.trim()) valid = false;
+							if (f.type === "textarea") data[f.name] = el.value.replace(/\r\n/g, "\n");
 						}
 					});
 					if (!valid) {
@@ -264,8 +270,30 @@
 		{ name: "from_domain", label: "From 域" },
 		{ name: "codecs", label: "编解码", default: "ulaw,alaw,g722,g729",
 			help: "逗号分隔；音频可用：ulaw,alaw,g722,g726,g729,gsm,ilbc,speex,opus；视频已启用 H.264/H.263 直通" },
+		{ name: "auth_user", label: "注册认证用户名", full: true,
+			help: "IMS 常用完整用户名，如 +8613800138000@gd.ctcims.cn；留空则同认证用户名" },
+		{ name: "register_host", label: "注册服务器（可选）",
+			help: "与主机不同时填写；留空使用上方主机地址（Outbound 服务器）" },
 		{ name: "expiration", label: "注册有效期(秒)", type: "number", default: "3600" },
 		{ name: "context", label: "呼入 Context", default: "luci-trunk" },
+		{ name: "insecure", label: "insecure", type: "select", default: "invite",
+			options: ["port,invite", "invite", "port", "very", "no"],
+			help: "chan_sip 对端匹配策略；PJSIP 下由 identify/match 实现" },
+		{ name: "dtmf_mode", label: "中继 DTMF 模式", type: "select", default: "",
+			options: [{ value: "", label: "跟随全局 dtmfmode" },
+				{ value: "rfc2833", label: "rfc2833 / RFC4733" },
+				{ value: "inband", label: "inband（带内）" },
+				{ value: "info", label: "SIP INFO" }] },
+		{ name: "canreinvite", label: "canreinvite", type: "select", default: "no",
+			options: [{ value: "no", label: "no（媒体经 Asterisk，推荐）" }, { value: "yes", label: "yes（媒体直连）" }] },
+		{ name: "sendrpid", label: "sendrpid", type: "select", default: "",
+			options: [{ value: "", label: "未设置" }, "yes", "no"] },
+		{ name: "trustrpid", label: "trustrpid", type: "select", default: "",
+			options: [{ value: "", label: "未设置" }, "yes", "no"],
+			help: "仅 chan_sip 生效；PJSIP 无对应项" },
+		{ name: "yvhu", label: "运营商私有参数 yvhu", help: "部分光猫/IMS 配置中出现，按需填写" },
+		{ name: "extra_options", label: "附加 peer 参数", type: "textarea", rows: 2, full: true,
+			help: "每行一个 key = value，原样写入 [中继名] 段" },
 		{ name: "protocol", label: "协议覆盖", type: "select", default: "",
 			options: [{ value: "", label: "跟随全局设置" }, { value: "pjsip", label: "PJSIP" }, { value: "chan_sip", label: "chan_sip" }] },
 		{ name: "register", label: "向运营商注册", type: "checkbox", hint: "启用注册（register / registration）" },
@@ -297,6 +325,175 @@
 			{ name: "description", label: "备注", full: true },
 			{ name: "enabled", label: "状态", type: "checkbox", default: "1", hint: "启用此规则" }
 		];
+	}
+
+	var IMS_TEMPLATE = {
+		enabled: "1", context: "default", bindport: "5060", bindaddr: "0.0.0.0",
+		allowguest: "yes", nat: "no", minexpiry: "1800", maxexpiry: "3600",
+		registertimeout: "30", usereqphone: "yes",
+		useragent: "HUAWEI-EchoLife HS8145V5", realm: "gd.ctcims.cn",
+		srvlookup: "yes", udpbindaddr: "0.0.0.0", transport: "udp",
+		dtmfmode: "rfc2833", tcpenable: "no", tcpbindaddr: "0.0.0.0",
+		allowoverlap: "dtmf", localnet: "192.168.1.0/255.255.255.0",
+		register_line: "+86XXXXXXXXXX@gd.ctcims.cn:yourpassword:+86XXXXXXXXXX@gd.ctcims.cn@bac03.gz.gd.ctcims.cn:5060",
+		auth_section: "", general_extra: ""
+	};
+
+	var IMS_TRUNK_TEMPLATE = {
+		enabled: "1", name: "trunk_ims", host: "bac03.gz.gd.ctcims.cn", port: "5060",
+		username: "+86XXXXXXXXXX@gd.ctcims.cn", secret: "yourpassword",
+		auth_user: "+86XXXXXXXXXX@gd.ctcims.cn", from_user: "+86XXXXXXXXXX",
+		from_domain: "gd.ctcims.cn", context: "external",
+		codecs: "ulaw,alaw,g722,g729", register: "1", expiration: "1800",
+		qualify: "1", insecure: "port,invite", dtmf_mode: "inband",
+		trustrpid: "no", sendrpid: "no", canreinvite: "no", yvhu: "",
+		extra_options: ""
+	};
+
+	var IMS_FIELDS = [
+		{ group: "基础与监听", name: "enabled", label: "启用运营商 / IMS 参数", type: "checkbox",
+			default: "0", hint: "启用后按下列参数生成配置", full: true },
+		{ group: "基础与监听", name: "context", label: "默认 context", default: "default" },
+		{ group: "基础与监听", name: "bindport", label: "bindport / SIP 端口", type: "number", default: "5060",
+			help: "修改端口/监听地址需重启 Asterisk（PJSIP transport 不支持热重载）" },
+		{ group: "基础与监听", name: "bindaddr", label: "bindaddr", default: "0.0.0.0" },
+		{ group: "基础与监听", name: "udpbindaddr", label: "udpbindaddr", default: "0.0.0.0" },
+		{ group: "基础与监听", name: "transport", label: "transport", type: "select",
+			options: ["udp", "tcp"], default: "udp" },
+		{ group: "基础与监听", name: "allowguest", label: "allowguest", type: "select",
+			options: ["yes", "no"], default: "yes", help: "是否允许未认证匿名呼叫（建议生产环境设 no）" },
+		{ group: "基础与监听", name: "nat", label: "nat", type: "select", default: "no",
+			options: [
+				{ value: "no", label: "no（路由器直接充当 SIP 服务器）" },
+				{ value: "force_rport,comedia", label: "force_rport,comedia（在光猫/NAT 之后）" },
+				{ value: "yes", label: "yes" }, { value: "route", label: "route" }
+			], help: "仅 chan_sip 直接使用；PJSIP 由 rtp_symmetric/rewrite_contact/local_net 实现" },
+
+		{ group: "注册与终端标识", name: "minexpiry", label: "minexpiry（最短注册有效期）", type: "number", default: "1800" },
+		{ group: "注册与终端标识", name: "maxexpiry", label: "maxexpiry（最长注册有效期）", type: "number", default: "3600" },
+		{ group: "注册与终端标识", name: "registertimeout", label: "registertimeout（注册超时）", type: "number", default: "30" },
+		{ group: "注册与终端标识", name: "usereqphone", label: "usereqphone", type: "select",
+			options: ["yes", "no"], default: "yes",
+			help: "IMS 通常需要 yes；PJSIP 下为 client_uri 追加 ;user=phone" },
+		{ group: "注册与终端标识", name: "useragent", label: "useragent", default: "HUAWEI-EchoLife HS8145V5",
+			help: "对运营商呈现的 SIP UA；PJSIP 写入 [global] user_agent" },
+		{ group: "注册与终端标识", name: "realm", label: "realm（IMS 主服务器域）", default: "gd.ctcims.cn",
+			help: "宽带电话设置中的主服务器地址；PJSIP 写入 [global] default_realm" },
+		{ group: "注册与终端标识", name: "srvlookup", label: "srvlookup", type: "select",
+			options: ["yes", "no"], default: "yes", help: "仅 chan_sip 生效" },
+		{ group: "注册与终端标识", name: "register_line", label: "register 注册行（原样）", full: true,
+			placeholder: "+86XXXXXXXXXX@gd.ctcims.cn:yourpassword:+86XXXXXXXXXX@gd.ctcims.cn@bac03.gz.gd.ctcims.cn:5060",
+			help: "格式：用户名:密码:认证用户名@Outbound服务器:端口；留空则由已启用的注册中继自动生成" },
+
+		{ group: "媒体与网络", name: "dtmfmode", label: "dtmfmode", type: "select",
+			options: [
+				{ value: "rfc2833", label: "rfc2833（等价于 PJSIP rfc4733）" },
+				{ value: "inband", label: "inband（带内）" },
+				{ value: "info", label: "info（SIP INFO）" },
+				{ value: "auto", label: "auto" }
+			], default: "rfc2833" },
+		{ group: "媒体与网络", name: "allowoverlap", label: "allowoverlap", type: "select",
+			options: ["dtmf", "yes", "no"], default: "dtmf",
+			help: "PJSIP 下映射为 endpoint allow_overlap = yes" },
+		{ group: "媒体与网络", name: "localnet", label: "localnet（内网网段）", default: "192.168.1.0/255.255.255.0",
+			help: "改为你的实际 LAN 网段；PJSIP 会自动转换成 CIDR（如 192.168.1.0/24）" },
+		{ group: "媒体与网络", name: "tcpenable", label: "tcpenable", type: "select",
+			options: ["no", "yes"], default: "no", help: "PJSIP 下 yes 会额外生成 TCP transport" },
+		{ group: "媒体与网络", name: "tcpbindaddr", label: "tcpbindaddr", default: "0.0.0.0" },
+
+		{ group: "扩展与自定义段", name: "auth_section", label: "[authentication] 段内容", type: "textarea",
+			rows: 2, full: true, help: "可选，原样写入 sip.conf 的 [authentication] 段" },
+		{ group: "扩展与自定义段", name: "general_extra", label: "[general] 附加参数", type: "textarea",
+			rows: 2, full: true, help: "每行一个 key = value，原样追加到 sip.conf [general] 末尾" }
+	];
+
+	function collectImsForm() {
+		var form = document.getElementById("ims-form");
+		if (!form) return null;
+		var data = {};
+		IMS_FIELDS.forEach(function (f) {
+			var el = form.elements[f.name];
+			if (!el) return;
+			data[f.name] = f.type === "checkbox"
+				? (el.checked ? "1" : "0")
+				: (f.type === "textarea" ? el.value.replace(/\r\n/g, "\n") : el.value);
+		});
+		return data;
+	}
+
+	function applyImsValues(values) {
+		var form = document.getElementById("ims-form");
+		if (!form) return;
+		IMS_FIELDS.forEach(function (f) {
+			var el = form.elements[f.name];
+			if (!el) return;
+			var v = values[f.name] !== undefined && values[f.name] !== null
+				? values[f.name] : (f.default !== undefined ? f.default : "");
+			if (f.type === "checkbox") {
+				el.checked = (v === true || v === "1" || v === 1 || v === "true" || v === "on");
+			} else {
+				el.value = v;
+			}
+		});
+	}
+
+	function renderIMS(d) {
+		var ims = d.ims || {};
+		var stack = d.stack || "pjsip";
+		var stackNote = stack === "chan_sip"
+			? "当前 SIP 栈：<b>chan_sip</b> —— 以下 [general] / register / [authentication] 参数按原样写入 sip.conf。"
+			: "当前 SIP 栈：<b>PJSIP</b> —— 参数自动映射为 [global]、transport、endpoint、registration（不改写 sip.conf）。如需原样输出 chan_sip 格式，请在系统设置中切换 SIP 栈并安装 asterisk-chan-sip。";
+		var html = '<div class="ast-panel"><div class="ast-panel-head"><h2>运营商 / IMS SIP 参数</h2>' +
+			'<span class="ast-panel-note">按电信光猫 / IMS sip.conf 模板建模，支持 PJSIP 自动映射与 chan_sip 原样输出</span></div>' +
+			'<div class="ast-panel-note" style="margin:8px 0 14px">' + stackNote + "</div>" +
+			'<form id="ims-form" class="ast-form-grid">';
+		var group = "";
+		IMS_FIELDS.forEach(function (f) {
+		if (f.group !== group) {
+			group = f.group;
+			html += '<div class="ast-section-title ast-full">' + esc(group) + "</div>";
+		}
+			var v = ims[f.name] !== undefined && ims[f.name] !== null
+				? ims[f.name] : (f.default !== undefined ? f.default : "");
+			var cls = f.full ? " ast-field ast-full" : " ast-field";
+			html += '<div class="' + cls + '">';
+			if (f.type === "checkbox") {
+				var checked = (v === true || v === "1" || v === 1 || v === "true" || v === "on");
+				html += '<label class="ast-field" style="justify-content:flex-start"><span>' + esc(f.label) + "</span>" +
+					'<span class="ast-check" style="min-height:32px"><input type="checkbox" name="' +
+					esc(f.name) + '"' + (checked ? " checked" : "") + "> " + esc(f.hint || "启用") + "</span></label>";
+			} else {
+				html += '<label for="ims-' + esc(f.name) + '">' + esc(f.label) + "</label>";
+				if (f.type === "select") {
+					html += '<select class="ast-select" name="' + esc(f.name) + '" id="ims-' + esc(f.name) + '">';
+					(f.options || []).forEach(function (o) {
+						var val = typeof o === "string" ? o : o.value;
+						var lbl = typeof o === "string" ? o : o.label;
+						html += '<option value="' + esc(val) + '"' +
+							(String(v) === String(val) ? " selected" : "") + ">" + esc(lbl) + "</option>";
+					});
+					html += "</select>";
+				} else if (f.type === "textarea") {
+					html += '<textarea class="ast-input" rows="' + (f.rows || 2) +
+						'" name="' + esc(f.name) + '" id="ims-' + esc(f.name) + '"' +
+						(f.placeholder ? ' placeholder="' + esc(f.placeholder) + '"' : "") +
+						">" + esc(v) + "</textarea>";
+				} else {
+					html += '<input class="ast-input" type="' + (f.type || "text") +
+						'" name="' + esc(f.name) + '" id="ims-' + esc(f.name) + '" value="' + esc(v) + '"' +
+						(f.placeholder ? ' placeholder="' + esc(f.placeholder) + '"' : "") + ">";
+				}
+			}
+			if (f.help) html += '<span class="ast-panel-note">' + esc(f.help) + "</span>";
+			html += "</div>";
+		});
+		html += '</form><div class="ast-actions">' +
+			'<button type="button" class="ast-btn ast-btn-primary" data-act="ims_save">保存并应用</button>' +
+			'<button type="button" class="ast-btn" data-act="ims_template">套用电信 IMS 模板</button>' +
+			'<button type="button" class="ast-btn" data-act="ims_trunk">新增 / 编辑 IMS 中继</button>' +
+			'<button type="button" class="ast-btn" data-act="preview">配置预览</button>' +
+			"</div></div>";
+		content.innerHTML = html;
 	}
 
 	function card(label, value, hint, cls) {
@@ -610,7 +807,8 @@
 			status: "实时状态与通话监控",
 			extensions: "SIP 分机与账号管理",
 			routes: "SIP 中继与拨号计划",
-			cdr: "CDR 通话记录与统计"
+			cdr: "CDR 通话记录与统计",
+			ims: "运营商 / IMS SIP 参数配置"
 		};
 		subtitle.textContent = titles[tab] || "OpenWrt 电话交换系统管理";
 		content.innerHTML = loading();
@@ -636,6 +834,10 @@
 				request("cdr_query", state.cdrFilter, function (qd) {
 					if (qd.ok) renderCDR(sd.stats, qd.rows, qd.matched);
 				});
+			});
+		} else if (tab === "ims") {
+			request("ims_get", {}, function (d) {
+				if (d.ok) renderIMS(d);
 			});
 		}
 		if (tab === "status" && state.auto) {
@@ -694,6 +896,21 @@
 			loadTab();
 		} else if (act === "preview") {
 			openPreview();
+		} else if (act === "ims_save") {
+			var imsData = collectImsForm();
+			if (!imsData) return;
+			request("ims_save", imsData, function (d) {
+				if (d.ok) { toast(d.message || "IMS 参数已保存并应用", "ok"); loadTab(); }
+			});
+		} else if (act === "ims_template") {
+			applyImsValues(IMS_TEMPLATE);
+			toast("已填入电信 IMS 模板，请替换占位号码和密码后保存", "ok");
+		} else if (act === "ims_trunk") {
+			request("trunks_list", {}, function (d) {
+				var existing = (d.items || []).filter(function (t) { return t.name === "trunk_ims"; })[0];
+				openFormModal(existing ? "编辑 IMS 中继" : "新增 IMS 中继",
+					TRUNK_FIELDS, existing || IMS_TRUNK_TEMPLATE, "trunk_save", loadTab);
+			});
 		} else if (act === "apply") {
 			request("apply", {}, function (d) {
 				if (d.ok) toast(d.message || "已应用", "ok");
@@ -813,6 +1030,7 @@
 		if (p.indexOf("/extensions") !== -1) return "extensions";
 		if (p.indexOf("/routes") !== -1) return "routes";
 		if (p.indexOf("/cdr") !== -1) return "cdr";
+		if (p.indexOf("/ims") !== -1) return "ims";
 		return "status";
 	}
 })();

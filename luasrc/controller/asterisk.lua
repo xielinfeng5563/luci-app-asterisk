@@ -16,8 +16,10 @@ function index()
 		template("asterisk/index"), "Trunks / Dialplan", 3)
 	entry({ "admin", "services", "asterisk", "cdr" },
 		template("asterisk/index"), "Call Records", 4)
+	entry({ "admin", "services", "asterisk", "ims" },
+		template("asterisk/index"), "IMS / Carrier", 5)
 	entry({ "admin", "services", "asterisk", "settings" },
-		cbi("asterisk/settings"), "Settings", 5)
+		cbi("asterisk/settings"), "Settings", 6)
 
 	entry({ "admin", "services", "asterisk", "api" }, call("api_action")).leaf = true
 end
@@ -130,7 +132,9 @@ function api_action()
 			local id, err = cfg.save("trunk", collect({
 				"enabled", "name", "host", "port", "username", "secret",
 				"from_user", "from_domain", "codecs", "register",
-				"expiration", "qualify", "context", "protocol"
+				"expiration", "qualify", "context", "protocol",
+				"register_host", "auth_user", "insecure", "dtmf_mode",
+				"trustrpid", "sendrpid", "canreinvite", "yvhu", "extra_options"
 			}))
 			if not id then return { ok = false, error = tostring(err) } end
 			local res = apply_or_error(cfg)
@@ -165,18 +169,39 @@ function api_action()
 			if not okd then return { ok = false, error = tostring(err) } end
 			return apply_or_error(cfg)
 
+		elseif op == "ims_get" then
+			return {
+				ok = true,
+				ims = cfg.get_ims(),
+				stack = gen.sip_stack,
+				trunks = cfg.list("trunk")
+			}
+
+		elseif op == "ims_save" then
+			local ok, err = cfg.save_ims(collect({
+				"enabled", "context", "bindport", "bindaddr", "udpbindaddr",
+				"transport", "allowguest", "nat", "minexpiry", "maxexpiry",
+				"registertimeout", "usereqphone", "useragent", "realm",
+				"srvlookup", "dtmfmode", "tcpenable", "tcpbindaddr",
+				"allowoverlap", "localnet", "register_line", "auth_section",
+				"general_extra"
+			}))
+			if not ok then return { ok = false, error = tostring(err) } end
+			return apply_or_error(cfg)
+
 		elseif op == "apply" then
 			return apply_or_error(cfg)
 
 		elseif op == "config_preview" then
 			local dir = gen.config_dir
+			local ims = cfg.get_ims()
 			local exts, trunks, routes = cfg.list("extension"), cfg.list("trunk"), cfg.list("route")
 			local files = {}
 			files[dir .. "/extensions.conf"] = cfg.build_extensions_conf(gen, exts, trunks, routes)
 			if gen.sip_stack == "chan_sip" then
-				files[dir .. "/sip.conf"] = cfg.build_sip_conf(gen, exts, trunks)
+				files[dir .. "/sip.conf"] = cfg.build_sip_conf(gen, exts, trunks, ims)
 			else
-				files[dir .. "/pjsip.conf"] = cfg.build_pjsip_conf(gen, exts, trunks)
+				files[dir .. "/pjsip.conf"] = cfg.build_pjsip_conf(gen, exts, trunks, ims)
 			end
 			return { ok = true, files = files }
 
